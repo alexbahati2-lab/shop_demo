@@ -13,10 +13,10 @@ st.set_page_config(
 st.markdown("""
 <style>
 body {
-    background-color: #f4f6f8;
+    background-color: #D1E5F8FF;
 }
 h1, h2, h3 {
-    color: #2e7d32;
+    color: #235825FF;
 }
 .stButton>button {
     background-color: #2e7d32;
@@ -43,13 +43,30 @@ SALES_FILE = "sales.xlsx"
 
 def load_products():
     if os.path.exists(PRODUCT_FILE):
-        return pd.read_excel(PRODUCT_FILE)
-    return pd.DataFrame(columns=["Product", "Stock"])
+        df = pd.read_excel(PRODUCT_FILE)
+        # Ensure all required columns exist
+        for col in ["Unit", "Stock", "Unit_Price"]:
+            if col not in df.columns:
+                if col == "Stock" or col == "Unit_Price":
+                    df[col] = 0.0
+                else:
+                    df[col] = ""
+        df["Stock"] = df["Stock"].astype(float)
+        df["Unit_Price"] = df["Unit_Price"].astype(float)
+        return df
+    return pd.DataFrame(columns=["Product", "Unit", "Stock", "Unit_Price"])
 
 def load_sales():
     if os.path.exists(SALES_FILE):
-        return pd.read_excel(SALES_FILE)
-    return pd.DataFrame(columns=["Date", "Product", "Qty", "Price", "Total"])
+        df = pd.read_excel(SALES_FILE)
+        for col in ["Qty", "Unit_Price", "Total"]:
+            if col not in df.columns:
+                df[col] = 0.0
+        df["Qty"] = df["Qty"].astype(float)
+        df["Unit_Price"] = df["Unit_Price"].astype(float)
+        df["Total"] = df["Total"].astype(float)
+        return df
+    return pd.DataFrame(columns=["Date", "Product", "Qty", "Unit_Price", "Total"])
 
 products = load_products()
 sales = load_sales()
@@ -67,16 +84,30 @@ if menu == "➕ Add Product":
     col1, col2 = st.columns(2)
     with col1:
         name = st.text_input("Product Name")
+        unit = st.selectbox("Unit", ["pcs", "packets", "sachets", "kg", "grams", "litres", ""])
     with col2:
-        stock = st.number_input("Starting Stock", min_value=0)
+        stock = st.number_input(
+            "Opening Stock",
+            min_value=0.0,
+            step=0.1,
+            format="%.2f"
+        )
+        unit_price = st.number_input(
+            "Unit Price (KSh)",
+            min_value=0.0,
+            step=1.0,
+            format="%.2f"
+        )
 
     if st.button("Save Product"):
-        if name.strip() == "" or stock <= 0:
+        if name.strip() == "" or stock <= 0 or unit_price <= 0:
             st.warning("Please enter valid product details")
         else:
             new_row = pd.DataFrame([{
                 "Product": name,
-                "Stock": stock
+                "Unit": unit,
+                "Stock": stock,
+                "Unit_Price": unit_price
             }])
             products = pd.concat([products, new_row], ignore_index=True)
             products.to_excel(PRODUCT_FILE, index=False)
@@ -90,12 +121,21 @@ elif menu == "💰 Sell Product":
         st.info("No products available. Add products first.")
     else:
         product = st.selectbox("Select Product", products["Product"])
-        qty = st.number_input("Quantity Sold", min_value=1)
-        price = st.number_input("Price per Item (KSh)", min_value=0.0)
+        idx = products[products["Product"] == product].index[0]
+        unit = products.loc[idx, "Unit"]
+        unit_price = products.loc[idx, "Unit_Price"]
+
+        qty = st.number_input(
+            f"Quantity Sold ({unit})",
+            min_value=0.01,
+            step=0.1,
+            format="%.2f"
+        )
+
+        st.write(f"Unit Price: KSh {unit_price:.2f}")
+        st.write(f"Total: KSh {qty * unit_price:.2f}")
 
         if st.button("Record Sale"):
-            idx = products[products["Product"] == product].index[0]
-
             if products.loc[idx, "Stock"] < qty:
                 st.error("Not enough stock")
             else:
@@ -106,14 +146,14 @@ elif menu == "💰 Sell Product":
                     "Date": datetime.now().strftime("%Y-%m-%d %H:%M"),
                     "Product": product,
                     "Qty": qty,
-                    "Price": price,
-                    "Total": qty * price
+                    "Unit_Price": unit_price,
+                    "Total": qty * unit_price
                 }])
 
                 sales = pd.concat([sales, sale], ignore_index=True)
                 sales.to_excel(SALES_FILE, index=False)
 
-                st.success(f"Sale recorded. Total: KSh {qty * price}")
+                st.success(f"Sale recorded. Total: KSh {qty * unit_price:.2f}")
 
 # ---------------- DAMAGE / LOSS ----------------
 elif menu == "⚠️ Damage / Loss":
@@ -123,11 +163,17 @@ elif menu == "⚠️ Damage / Loss":
         st.info("No products available.")
     else:
         product = st.selectbox("Select Product", products["Product"])
-        qty = st.number_input("Quantity Damaged / Lost", min_value=1)
+        idx = products[products["Product"] == product].index[0]
+        unit = products.loc[idx, "Unit"]
+
+        qty = st.number_input(
+            f"Quantity Damaged / Lost ({unit})",
+            min_value=0.01,
+            step=0.1,
+            format="%.2f"
+        )
 
         if st.button("Remove Stock"):
-            idx = products[products["Product"] == product].index[0]
-
             if products.loc[idx, "Stock"] < qty:
                 st.error("Quantity exceeds available stock")
             else:
@@ -142,9 +188,15 @@ elif menu == "📦 View Stock":
     if products.empty:
         st.info("No stock available.")
     else:
-        st.table(products)
-        st.metric("Total Products", len(products))
-        st.metric("Total Stock Items", int(products["Stock"].sum()))
+        st.dataframe(products)
+        st.metric(
+            "Total Products",
+            len(products)
+        )
+        st.metric(
+            "Total Stock Quantity",
+            f"{products['Stock'].sum():.2f}"
+        )
 
 # ---------------- REPORTS ----------------
 elif menu == "📊 Reports":
@@ -154,8 +206,10 @@ elif menu == "📊 Reports":
         st.info("No sales recorded yet.")
     else:
         st.dataframe(sales)
-
-        st.metric("Total Sales (KSh)", int(sales["Total"].sum()))
+        st.metric(
+            "Total Sales (KSh)",
+            f"{sales['Total'].sum():,.2f}"
+        )
 
         if st.button("Export Sales Report"):
             sales.to_excel("sales_report.xlsx", index=False)
